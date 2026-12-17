@@ -1,0 +1,12 @@
+# Collector gateway em production.
+extraEnvs:
+  # Vai para deployment.environment.name e k8s.cluster.name (resource/env).
+  - name: TOGGLEMASTER_ENV
+    value: production
+  # Chave de ingestão do New Relic: vem do OpenBao via External Secrets
+  # (observability/config/externalsecrets.yaml), nunca do Git.
+  - name: NEW_RELIC_LICENSE_KEY
+    valueFrom:
+      secretKeyRef:
+        name: newrelic-license
+        key: NEW_RELIC_LICENSE_KEY

@@ -1,0 +1,39 @@
+# Configuração da stack de observabilidade que não é de nenhum chart:
+# segredos (via OpenBao), dashboards e alertas do Grafana. Igual nos 3
+# ambientes; o que muda por ambiente está em ../values/<ambiente>/.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: observability
+
+resources:
+  - externalsecrets.yaml
+
+generatorOptions:
+  # Nome fixo: o sidecar do Grafana relê o ConfigMap quando o conteúdo muda.
+  disableNameSuffixHash: true
+
+configMapGenerator:
+  # Dashboards: o sidecar do Grafana carrega todo ConfigMap com
+  # grafana_dashboard=1, na pasta indicada por grafana_folder.
+  - name: dashboard-togglemaster
+    files:
+      - dashboards/togglemaster-overview.json
+    options:
+      labels:
+        grafana_dashboard: "1"
+      annotations:
+        grafana_folder: ToggleMaster
+
+  # Alertas: regras, contact points, políticas de notificação e templates.
+  # O sidecar grava em /etc/grafana/provisioning/alerting e manda o Grafana
+  # recarregar.
+  - name: grafana-alerting-provisioning
+    files:
+      - alerting/rules.yaml
+      - alerting/contactpoints.yaml
+      - alerting/policies.yaml
+      - alerting/templates.yaml
+    options:
+      labels:
+        grafana_alert: "1"

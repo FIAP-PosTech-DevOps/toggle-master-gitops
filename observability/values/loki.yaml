@@ -1,0 +1,80 @@
+# Loki — centralização e indexação dos logs de todos os contêineres
+#
+# Modo monolítico (SingleBinary), 1 réplica, armazenamento no disco (PVC gp3).
+# É o modo que a própria Grafana recomenda para volumes pequenos (até
+# algumas dezenas de GB/dia) e o que cabe nos nós c7i-flex.large do free
+# plan. Para produção de verdade: modo distribuído + S3.
+#
+# Chart: grafana/loki 6.55.0 (o último publicado no repositório
+# grafana.github.io; as versões 7+ mudaram para grafana-community, com
+# outra numeração e valores — atualizar é uma tarefa à parte).
+#
+# Os logs chegam por OTLP, vindos do OpenTelemetry Collector gateway. Não há
+# Promtail/Alloy: o Collector é o único coletor do cluster.
+
+deploymentMode: SingleBinary
+
+loki:
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  schemaConfig:
+    configs:
+      - from: "2024-04-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: loki_index_
+          period: 24h
+  limits_config:
+    # Metadado estruturado é obrigatório para ingestão OTLP (trace_id,
+    # span_id e atributos que não viram label ficam aqui).
+    allow_structured_metadata: true
+    volume_enabled: true
+    retention_period: 72h
+  compactor:
+    retention_enabled: true
+    delete_request_store: filesystem
+  pattern_ingester:
+    enabled: true
+
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: true
+    size: 10Gi
+    storageClass: gp3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 768Mi
+
+# Componentes do modo distribuído/SSD: zerados.
+read:
+  replicas: 0
+write:
+  replicas: 0
+backend:
+  replicas: 0
+
+# O gateway nginx só faz sentido com vários componentes; o Collector fala
+# direto com o serviço "loki" na porta 3100.
+gateway:
+  enabled: false
+
+# Caches (memcached) e canário pesam ~1 GiB a mais e não ajudam neste volume.
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+lokiCanary:
+  enabled: false
+test:
+  enabled: false
+minio:
+  enabled: false

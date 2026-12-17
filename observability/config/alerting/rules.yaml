@@ -1,0 +1,150 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: togglemaster-slo
+    folder: ToggleMaster
+    interval: 30s
+    rules:
+      # Regra do enunciado: 5xx do auth-service acima de 5%.
+      # Fonte: métricas do spanmetrics (spans de SERVIDOR do serviço).
+      # Sem tráfego a divisão não tem valor (NoData -> OK): não alerta
+      # por falta de requisição.
+      - uid: togglemaster-auth-5xx
+        title: auth-service - taxa de erros 5xx acima de 5%
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          service: auth-service
+          namespace: auth-service
+          deployment: auth-service
+          self_healing: enabled
+          remediation: rollout-restart
+        annotations:
+          summary: auth-service com {{ humanizePercentage (index .Values "A").Value }} de respostas 5xx
+          description: >-
+            Mais de 5% das requisições ao auth-service terminaram em 5xx
+            no último minuto. flag-service e targeting-service dependem dele
+            para validar a chave, então o /evaluate também falha (502).
+          runbook_url: https://github.com/FIAP-PosTech-DevOps/toggle-master-gitops/blob/main/observability/RUNBOOK.md#auth-service-5xx
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum by (deployment_environment_name) (rate({
+                  __name__=~"traces_span_metrics_calls(_total)?", service_name="auth-service",
+                  span_kind="SPAN_KIND_SERVER", http_response_status_code=~"5.."}[1m]))
+                /
+                sum by (deployment_environment_name) (rate({
+                  __name__=~"traces_span_metrics_calls(_total)?", service_name="auth-service",
+                  span_kind="SPAN_KIND_SERVER"}[1m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0.05]
+
+      # O sintoma visto pelo cliente: /evaluate devolvendo 5xx. Sem
+      # self-healing de propósito: o evaluation-service costuma ser
+      # vítima (502 porque um serviço abaixo falhou), e reiniciá-lo não
+      # resolveria. Vai para o plantão investigar pelo trace.
+      - uid: togglemaster-evaluation-5xx
+        title: evaluation-service - taxa de erros 5xx acima de 5%
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          service: evaluation-service
+          namespace: evaluation-service
+          deployment: evaluation-service
+          self_healing: disabled
+        annotations:
+          summary: evaluation-service com {{ humanizePercentage (index .Values "A").Value }} de respostas 5xx
+          description: >-
+            O /evaluate está falhando para os clientes. Abra um trace com
+            erro no New Relic: o span vermelho mais profundo mostra qual
+            serviço abaixo é a causa.
+          runbook_url: https://github.com/FIAP-PosTech-DevOps/toggle-master-gitops/blob/main/observability/RUNBOOK.md#evaluation-service-5xx
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                sum by (deployment_environment_name) (rate({
+                  __name__=~"traces_span_metrics_calls(_total)?", service_name="evaluation-service",
+                  span_kind="SPAN_KIND_SERVER", http_response_status_code=~"5.."}[2m]))
+                /
+                sum by (deployment_environment_name) (rate({
+                  __name__=~"traces_span_metrics_calls(_total)?", service_name="evaluation-service",
+                  span_kind="SPAN_KIND_SERVER"}[2m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0.05]
+
+      # Latência (warning, só Slack): p95 do /evaluate acima de 500 ms.
+      - uid: togglemaster-evaluation-latency
+        title: evaluation-service - latência p95 acima de 500 ms
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          service: evaluation-service
+          namespace: evaluation-service
+          deployment: evaluation-service
+          self_healing: disabled
+        annotations:
+          summary: p95 do evaluation-service em {{ humanize (index .Values "A").Value }} ms
+          description: Lentidão no caminho quente. Compare com o painel de réplicas do HPA e abra um trace lento no New Relic.
+          runbook_url: https://github.com/FIAP-PosTech-DevOps/toggle-master-gitops/blob/main/observability/RUNBOOK.md#evaluation-service-latencia
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 600
+              to: 0
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                histogram_quantile(0.95, sum by (le, deployment_environment_name) (rate({
+                  __name__=~"traces_span_metrics_duration(_milliseconds)?_bucket",
+                  service_name="evaluation-service", span_kind="SPAN_KIND_SERVER"}[5m])))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [500]

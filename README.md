@@ -21,15 +21,18 @@ toggle-master-gitops/
 │           ├── develop/           kustomization.yaml: TAG DA IMAGEM + região/fila/IRSA do ambiente
 │           ├── staging/
 │           └── production/
+├── observability/                 Fase 4: values dos charts (Prometheus, Grafana, Loki,
+│                                  OTel Collector), dashboard, alertas e runbook
 ├── platform/                      ClusterSecretStore (ESO -> OpenBao)
 ├── clusters/                      o que o ArgoCD de cada ambiente lê
 │   ├── develop/                   AppProject + Application "platform" + ApplicationSet dos serviços
+│   │                              + observability.yaml (AppProject e Applications da stack)
 │   ├── staging/
 │   └── production/                idem, com janela de deploy (sync window)
 └── scripts/set-aws-account.sh
 ```
 
-**Kustomize para as aplicações próprias, Helm para ferramentas de terceiros.** ArgoCD, OpenBao, External Secrets, KEDA e ingress-nginx são instalados por Helm, via Terraform (`toggle-master-infra/terraform/cluster-addons`).
+**Kustomize para as aplicações próprias, Helm para ferramentas de terceiros.** O que o cluster precisa para existir (ArgoCD, OpenBao, External Secrets, KEDA, ingress-nginx) é instalado por Helm via Terraform (`toggle-master-infra/terraform/cluster-addons`). O que roda em cima dele, como a stack de observabilidade da Fase 4, é Helm via ArgoCD: chart + values deste repositório ([observability/](observability/README.md)).
 
 ## Como o ArgoCD monta os ambientes
 

@@ -1,0 +1,33 @@
+# Alertas (Grafana Alerting, provisionado por arquivo)
+# Fluxo quando a regra dispara:
+#
+#   regra "auth-service 5xx > 5%"  (severity=critical, self_healing=enabled)
+#        |
+#        +--> política "self-healing" --> webhook --> GitHub repository_dispatch
+#        |                                            -> workflow self-healing.yml
+#        |                                            -> kubectl rollout restart
+#        +--> política "critical" ------> PagerDuty (abre incidente, acorda o plantão)
+#                                         + Slack (mensagem detalhada)
+#
+# Alert fatigue: só sintoma que afeta usuário vira página (critical); o
+# resto vai só para o Slack. Agrupamento por alerta+serviço e repetição a
+# cada 4h evitam rajadas de notificação durante o mesmo incidente.
+apiVersion: 1
+policies:
+  - orgId: 1
+    receiver: togglemaster-chatops
+    group_by: [alertname, service]
+    group_wait: 15s
+    group_interval: 1m
+    repeat_interval: 4h
+    routes:
+      # Primeiro a automação; continue=true para seguir avaliando as
+      # rotas seguintes e também notificar as pessoas.
+      - receiver: self-healing
+        object_matchers:
+          - [self_healing, "=", enabled]
+        group_wait: 0s
+        continue: true
+      - receiver: togglemaster-oncall
+        object_matchers:
+          - [severity, "=", critical]

@@ -1,0 +1,7 @@
+# kube-prometheus-stack em develop.
+prometheus:
+  prometheusSpec:
+    retention: 2d
+    externalLabels:
+      cluster: togglemaster-develop
+      environment: develop

@@ -44,6 +44,39 @@ spec:
           env:
             - name: PORT
               value: "8003"
+            # --- OpenTelemetry (Fase 4) ---
+            # O serviço envia traces e métricas por OTLP/HTTP para o
+            # Collector gateway; é ele que roteia para New Relic, Prometheus
+            # e Loki (observability/ neste repositório). Logs não vão por
+            # aqui: saem no stdout e o Collector agent (DaemonSet) os coleta.
+            - name: OTEL_SERVICE_NAME
+              value: targeting-service
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-gateway.observability.svc.cluster.local:4318
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: http/protobuf
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=togglemaster
+            - name: OTEL_TRACES_EXPORTER
+              value: otlp
+            - name: OTEL_METRICS_EXPORTER
+              value: otlp
+            - name: OTEL_LOGS_EXPORTER
+              value: none
+            # Convenção semântica estável de HTTP (http.response.status_code,
+            # http.request.method), a mesma dos serviços Go: as métricas do
+            # spanmetrics ficam com os mesmos rótulos nos 5 serviços.
+            - name: OTEL_SEMCONV_STABILITY_OPT_IN
+              value: http
+            # /health é chamado pelas probes a cada poucos segundos: sem span.
+            - name: OTEL_PYTHON_FLASK_EXCLUDED_URLS
+              value: health
+            # trace_id/span_id em toda linha de log: do trace no APM se chega
+            # aos logs no Loki ({namespace="..."} |= "trace_id=<id>").
+            - name: OTEL_PYTHON_LOG_CORRELATION
+              value: "true"
+            - name: OTEL_PYTHON_LOG_FORMAT
+              value: "%(asctime)s %(levelname)s [%(name)s] trace_id=%(otelTraceID)s span_id=%(otelSpanID)s - %(message)s"
           envFrom:
             - configMapRef:
                 name: targeting-service-config
@@ -52,10 +85,10 @@ spec:
           resources:
             requests:
               cpu: 100m
-              memory: 96Mi
+              memory: 128Mi
             limits:
               cpu: 300m
-              memory: 192Mi
+              memory: 256Mi
           readinessProbe:
             httpGet:
               path: /health

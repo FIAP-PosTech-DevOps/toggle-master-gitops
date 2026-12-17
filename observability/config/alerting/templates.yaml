@@ -1,0 +1,21 @@
+apiVersion: 1
+templates:
+  - orgId: 1
+    name: togglemaster
+    template: |
+      {{ define "togglemaster.title" -}}
+      [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }}
+      {{- end }}
+
+      {{ define "togglemaster.text" -}}
+      {{ range .Alerts -}}
+      *{{ .Annotations.summary }}*
+      {{ .Annotations.description }}
+      • Serviço: `{{ .Labels.service }}` | Ambiente: `{{ .Labels.deployment_environment_name }}` | Severidade: `{{ .Labels.severity }}`
+      • Valor atual: {{ .ValueString }}
+      • Desde: {{ .StartsAt.Format "02/01/2006 15:04:05 MST" }}
+      {{ if .Annotations.runbook_url }}• Runbook: {{ .Annotations.runbook_url }}{{ end }}
+      {{ if eq .Labels.self_healing "enabled" }}• Self-healing: `kubectl rollout restart deployment/{{ .Labels.deployment }}` disparado automaticamente{{ end }}
+      • Regra no Grafana: {{ .GeneratorURL }}
+      {{ end }}
+      {{- end }}

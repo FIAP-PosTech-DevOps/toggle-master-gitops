@@ -8,3 +8,4 @@ resources:
   - project.yaml
   - platform.yaml
   - services.yaml
+  - observability.yaml

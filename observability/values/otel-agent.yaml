@@ -1,0 +1,85 @@
+# OpenTelemetry Collector — AGENT (DaemonSet, um pod por nó)
+#
+# Única função: ler os logs de TODOS os contêineres do nó
+# (/var/log/pods/...), enriquecer com metadados do Kubernetes e repassar ao
+# gateway por OTLP. Os serviços não mudam nada para isso: continuam
+# escrevendo no stdout, como manda o 12-Factor (fator XI, logs como fluxo
+# de eventos).
+#
+# Por que um agent separado do gateway: ler arquivo do nó exige hostPath, e
+# isso precisa rodar em todo nó (DaemonSet). Já o roteamento para os
+# backends fica num ponto só (o gateway), com um único lugar para trocar
+# destino, chave ou política de envio.
+
+mode: daemonset
+fullnameOverride: otel-agent
+
+image:
+  repository: otel/opentelemetry-collector-contrib
+command:
+  name: otelcol-contrib
+
+presets:
+  # filelog receiver em /var/log/pods/*/*/*.log com o parser de contêiner
+  # (containerd/CRI): o corpo vira a linha de log e o caminho do arquivo
+  # vira k8s.namespace.name, k8s.pod.name, k8s.pod.uid, k8s.container.name.
+  logsCollection:
+    enabled: true
+    includeCollectorLogs: false
+  # Metadados extras (deployment, nó) a partir do k8s.pod.uid.
+  kubernetesAttributes:
+    enabled: true
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi
+
+# O agent não recebe nada pela rede: só lê arquivos.
+ports:
+  otlp:
+    enabled: false
+  otlp-http:
+    enabled: false
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+
+config:
+  receivers:
+    otlp: null
+    jaeger: null
+    zipkin: null
+    prometheus: null
+
+  processors:
+    k8sattributes:
+      extract:
+        # O rótulo "app" dos pods dos 5 serviços vira service.name: no Loki
+        # os logs ficam no label service_name, o mesmo nome usado no APM.
+        labels:
+          - tag_name: service.name
+            key: app
+            from: pod
+
+  exporters:
+    otlp/gateway:
+      endpoint: otel-gateway.observability.svc.cluster.local:4317
+      tls:
+        insecure: true
+
+  service:
+    pipelines:
+      logs:
+        receivers: [filelog]
+        processors: [memory_limiter, k8sattributes, batch]
+        exporters: [otlp/gateway]
+      metrics: null
+      traces: null

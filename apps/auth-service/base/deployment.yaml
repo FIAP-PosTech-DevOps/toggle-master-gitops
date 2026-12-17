@@ -44,16 +44,29 @@ spec:
           env:
             - name: PORT
               value: "8001"
+            # --- OpenTelemetry (Fase 4) ---
+            # O serviço envia traces e métricas por OTLP/HTTP para o
+            # Collector gateway; é ele que roteia para New Relic, Prometheus
+            # e Loki (observability/ neste repositório). Logs não vão por
+            # aqui: saem no stdout e o Collector agent (DaemonSet) os coleta.
+            - name: OTEL_SERVICE_NAME
+              value: auth-service
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-gateway.observability.svc.cluster.local:4318
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: http/protobuf
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: service.namespace=togglemaster
           envFrom:
             - secretRef:
                 name: auth-service-secret
           resources:
             requests:
               cpu: 50m
-              memory: 32Mi
+              memory: 48Mi
             limits:
               cpu: 200m
-              memory: 64Mi
+              memory: 128Mi
           readinessProbe:
             httpGet:
               path: /health

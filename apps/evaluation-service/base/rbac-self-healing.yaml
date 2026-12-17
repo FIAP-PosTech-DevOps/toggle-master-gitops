@@ -1,0 +1,38 @@
+# Self-healing (Fase 4): o que a automação de remediação pode fazer neste
+# namespace, e nada além disso.
+#
+# Quem usa: o workflow self-healing.yml do toggle-master-infra, disparado
+# pelo alerta do Grafana. Ele assume a role IAM togglemaster-gha-self-healing
+# (OIDC, sem chave guardada), que a Access Entry do EKS coloca no grupo
+# Kubernetes "togglemaster:self-healing". Este Role dá a esse grupo só o
+# necessário para `kubectl rollout restart` e `kubectl rollout status`:
+# ler e "patchear" o Deployment e acompanhar ReplicaSets e Pods. Não lê
+# Secrets, não apaga nada, não cria pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: self-healing
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["evaluation-service"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: self-healing
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: self-healing
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: togglemaster:self-healing

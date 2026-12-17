@@ -60,7 +60,7 @@ jobs:
           # (platform/clustersecretstore-openbao.yaml); os ExternalSecret
           # continuam validados. Remover o -skip quando o catálogo corrigir.
           SKIP_KINDS='ClusterSecretStore'
-          for dir in apps/*/overlays/* platform clusters/*; do
+          for dir in apps/*/overlays/* platform clusters/* observability/config; do
             echo "::group::$dir"
             kubectl kustomize "$dir" > rendered.yaml
             kubeconform -strict -summary \

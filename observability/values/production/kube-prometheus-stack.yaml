@@ -1,0 +1,7 @@
+# kube-prometheus-stack em production.
+prometheus:
+  prometheusSpec:
+    retention: 7d
+    externalLabels:
+      cluster: togglemaster-production
+      environment: production

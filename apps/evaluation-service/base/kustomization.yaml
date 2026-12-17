@@ -13,6 +13,7 @@ labels:
 resources:
   - namespace.yaml
   - serviceaccount.yaml
+  - rbac-self-healing.yaml
   - externalsecret.yaml
   - deployment.yaml
   - service.yaml

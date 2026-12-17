@@ -1,0 +1,170 @@
+# kube-prometheus-stack — Prometheus + Grafana + métricas do cluster
+#
+#   Prometheus          métricas de infraestrutura (kubelet/cAdvisor,
+#                       kube-state-metrics, node-exporter) por scrape, e as
+#                       métricas das aplicações por remote write do Collector
+#   Grafana             visualização, alertas e notificações (tudo provisionado
+#                       por arquivo a partir deste repositório)
+#   kube-state-metrics  estado dos objetos (pods, deployments, HPA)
+#   node-exporter       CPU/memória/disco de cada nó
+#
+# Fora: Alertmanager. Os alertas ficam no Grafana, que é quem fala com o
+# PagerDuty, o Slack e o webhook de self-healing. Um único motor de alertas
+# evita regra duplicada e notificação em dobro (alert fatigue).
+
+fullnameOverride: kps
+
+# Regras padrão do kube-prometheus: as de gravação (recording rules) ficam,
+# porque os dashboards padrão dependem delas. Sem Alertmanager, as regras de
+# alerta do Prometheus só aparecem na UI dele e não notificam ninguém.
+defaultRules:
+  create: true
+
+alertmanager:
+  enabled: false
+
+# No EKS o plano de controle é gerenciado pela AWS: controller-manager,
+# scheduler, etcd e kube-proxy não são alcançáveis. Sem isso, alvos "down"
+# para sempre no Prometheus.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheusOperator:
+  # Webhook de validação das PrometheusRules: exige um Job de certificados a
+  # cada sync e briga com o ArgoCD. As regras são validadas no PR.
+  admissionWebhooks:
+    enabled: false
+    patch:
+      enabled: false
+  tls:
+    enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 192Mi
+
+prometheus:
+  prometheusSpec:
+    # Recebe as métricas que o OpenTelemetry Collector envia
+    # (POST /api/v1/write): spanmetrics e métricas dos SDKs.
+    enableRemoteWriteReceiver: true
+
+    # Descobre ServiceMonitors/PodMonitors/regras de qualquer release, não só
+    # deste chart (ex.: o ServiceMonitor do Collector gateway).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    retention: 2d
+    retentionSize: 6GB
+
+    resources:
+      requests:
+        cpu: 150m
+        memory: 512Mi
+      limits:
+        memory: 1Gi
+
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp3
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 8Gi
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 48Mi
+    limits:
+      memory: 128Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 64Mi
+
+grafana:
+  fullnameOverride: grafana
+
+  # Usuário/senha do admin vêm do OpenBao (ExternalSecret grafana-admin).
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+
+  # Chaves das integrações (PagerDuty, Slack, token do GitHub) como variáveis
+  # de ambiente. Os arquivos de provisionamento abaixo as referenciam com
+  # $NOME: o Grafana expande na leitura, e o valor nunca passa pelo Git.
+  envFromSecrets:
+    - name: grafana-alerting
+
+  # Sem PVC: dashboards, datasources, regras, contact points e políticas
+  # vêm todos deste repositório. Um pod novo sobe idêntico (GitOps de verdade).
+  persistence:
+    enabled: false
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 160Mi
+    limits:
+      memory: 384Mi
+
+  grafana.ini:
+    server:
+      # Acesso por port-forward, como o ArgoCD:
+      #   kubectl -n observability port-forward svc/grafana 3000:80
+      root_url: http://localhost:3000
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+    unified_alerting:
+      enabled: true
+
+  # Prometheus (uid "prometheus") é criado pelo próprio chart.
+  additionalDataSources:
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.observability.svc.cluster.local:3100
+      jsonData:
+        maxLines: 1000
+
+  # Dashboards: o sidecar carrega todo ConfigMap com o rótulo
+  # grafana_dashboard=1 (observability/config/dashboards).
+  # Alertas: regras, contact points, políticas e templates ficam em
+  # observability/config/alerting, em ConfigMaps com o rótulo grafana_alert=1.
+  # O sidecar os grava em /etc/grafana/provisioning/alerting e pede ao Grafana
+  # para recarregar, sem reiniciar o pod. Não usamos o bloco `alerting:` do
+  # chart porque ele passa o conteúdo pelo `tpl` do Helm, que tentaria
+  # interpretar os templates {{ }} das notificações.
+  sidecar:
+    alerts:
+      enabled: true
+      label: grafana_alert
+      labelValue: "1"
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true

@@ -1,0 +1,182 @@
+# OpenTelemetry Collector — GATEWAY (Deployment)
+#
+# Peça central da Fase 4: todo sinal passa por aqui e é roteado para o backend
+# certo. Os serviços só conhecem o endereço deste gateway (OTLP/HTTP :4318);
+# trocar o APM ou o backend de logs é mudar este arquivo, sem rebuild de
+# nenhuma imagem.
+#
+#   serviços --OTLP--> gateway --traces--------> New Relic (APM, Service Map)
+#                         |      \--spanmetrics--> Prometheus (taxa/erro/latência)
+#                         |--métricas OTLP------> Prometheus + New Relic
+#   agent (DaemonSet) --logs--> gateway --------> Loki + New Relic (logs in context)
+#
+# Chart: open-telemetry/opentelemetry-collector (versão na Application, em
+# clusters/<ambiente>/observability.yaml).
+
+mode: deployment
+fullnameOverride: otel-gateway
+replicaCount: 1
+
+# Distribuição "contrib": tem o connector spanmetrics, o exporter
+# prometheusremotewrite e o processor k8sattributes.
+image:
+  repository: otel/opentelemetry-collector-contrib
+command:
+  name: otelcol-contrib
+
+presets:
+  # Acrescenta k8s.namespace.name, k8s.pod.name, k8s.deployment.name... a
+  # cada sinal, a partir do IP de origem da conexão (o pod do serviço). O
+  # chart cria a ClusterRole de leitura de pods/namespaces/replicasets.
+  kubernetesAttributes:
+    enabled: true
+
+# Variáveis de ambiente (chave do New Relic e nome do ambiente): ficam no
+# arquivo de cada ambiente, values/<ambiente>/otel-gateway.yaml, porque o
+# Helm substitui listas inteiras em vez de juntar.
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 192Mi
+  limits:
+    memory: 384Mi
+
+ports:
+  otlp:
+    enabled: true
+  otlp-http:
+    enabled: true
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+  # Métricas internas do Collector (itens recebidos/exportados/descartados),
+  # raspadas pelo Prometheus via ServiceMonitor.
+  metrics:
+    enabled: true
+
+serviceMonitor:
+  enabled: true
+
+config:
+  receivers:
+    # Só OTLP. Os receivers padrão do chart que não usamos saem (null).
+    jaeger: null
+    zipkin: null
+    prometheus: null
+
+  processors:
+    # memory_limiter e batch já vêm no default do chart (limite em % da
+    # memória do container; lote por tamanho/tempo).
+
+    # Ambiente e cluster em todo sinal: o mesmo serviço em develop e em
+    # production aparece separado no New Relic e filtrável no Grafana. É
+    # daqui que os alertas tiram o ambiente (dimensão do spanmetrics).
+    resource/env:
+      attributes:
+        - key: deployment.environment.name
+          value: ${env:TOGGLEMASTER_ENV}
+          action: upsert
+        - key: k8s.cluster.name
+          value: togglemaster-${env:TOGGLEMASTER_ENV}
+          action: upsert
+
+    # Os serviços escrevem "trace_id=<32 hex> span_id=<16 hex>" em cada
+    # linha de log (telemetry.go e OTEL_PYTHON_LOG_FORMAT). Aqui esses valores
+    # viram os campos TraceId/SpanId do registro OTLP: o Loki os guarda como
+    # metadado estruturado e o New Relic liga o log ao trace no APM.
+    transform/trace_context:
+      error_mode: ignore
+      log_statements:
+        - context: log
+          conditions:
+            - IsString(body) and IsMatch(body, "trace_id=[0-9a-f]{32} span_id=[0-9a-f]{16}")
+          statements:
+            - merge_maps(cache, ExtractPatterns(body, "trace_id=(?P<trace_id>[0-9a-f]{32}) span_id=(?P<span_id>[0-9a-f]{16})"), "upsert")
+            - set(trace_id.string, cache["trace_id"])
+            - set(span_id.string, cache["span_id"])
+
+    # O New Relic trabalha com métricas em delta; o SDK manda cumulativas.
+    # Só no caminho do New Relic: o Prometheus quer as cumulativas.
+    cumulativetodelta: {}
+
+  connectors:
+    # Gera as métricas RED (Rate, Errors, Duration) a partir dos spans, igual
+    # para os 5 serviços, Go ou Python, sem nenhuma métrica escrita à mão:
+    #   traces_span_metrics_calls_total              (contador)
+    #   traces_span_metrics_duration_milliseconds_*  (histograma)
+    # com service_name, span_kind, status_code e as dimensões abaixo. É a
+    # fonte do painel de taxa de requisições e do alerta de 5xx.
+    spanmetrics:
+      histogram:
+        explicit:
+          buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2500ms, 5s]
+      dimensions:
+        # Atributo de recurso (posto pelo resource/env acima): vira o rótulo
+        # deployment_environment_name, usado nos alertas.
+        - name: deployment.environment.name
+        - name: http.request.method
+        - name: http.response.status_code
+        - name: http.route
+      metrics_flush_interval: 15s
+
+  exporters:
+    # APM comercial (Fase 4, requisito 3). Endpoint OTLP nativo do New Relic
+    # (conta US); para conta EU, troque por https://otlp.eu01.nr-data.net.
+    otlphttp/newrelic:
+      endpoint: https://otlp.nr-data.net
+      headers:
+        api-key: ${env:NEW_RELIC_LICENSE_KEY}
+      compression: gzip
+
+    # Prometheus do kube-prometheus-stack com o remote-write receiver ligado.
+    prometheusremotewrite:
+      endpoint: http://kps-prometheus.observability.svc.cluster.local:9090/api/v1/write
+      # Atributos de recurso (pod, uid, nó...) NÃO viram labels: cada restart
+      # criaria séries novas (explosão de cardinalidade). O service_name já
+      # vem como dimensão das métricas do spanmetrics.
+      resource_to_telemetry_conversion:
+        enabled: false
+
+    # Loki 3 recebe OTLP nativo: atributos de recurso como
+    # k8s.namespace.name viram labels de índice (k8s_namespace_name).
+    otlphttp/loki:
+      endpoint: http://loki.observability.svc.cluster.local:3100/otlp
+
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, resource/env, batch]
+        exporters: [otlphttp/newrelic, spanmetrics]
+
+      # Métricas RED derivadas dos spans -> Prometheus
+      metrics/spanmetrics:
+        receivers: [spanmetrics]
+        processors: [memory_limiter, resource/env, batch]
+        exporters: [prometheusremotewrite]
+
+      # Métricas dos SDKs (runtime Go, http.server.duration...) -> Prometheus
+      metrics:
+        receivers: [otlp]
+        processors: [memory_limiter, resource/env, batch]
+        exporters: [prometheusremotewrite]
+
+      # As mesmas métricas -> New Relic, convertidas para delta
+      metrics/newrelic:
+        receivers: [otlp]
+        processors: [memory_limiter, resource/env, cumulativetodelta, batch]
+        exporters: [otlphttp/newrelic]
+
+      # Logs dos contêineres (vindos do agent) -> Loki e New Relic. No New
+      # Relic eles aparecem junto do trace ("logs in context") porque a
+      # linha traz o trace_id.
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, resource/env, transform/trace_context, batch]
+        exporters: [otlphttp/loki, otlphttp/newrelic]

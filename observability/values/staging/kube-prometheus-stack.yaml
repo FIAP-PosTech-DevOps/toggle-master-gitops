@@ -1,0 +1,7 @@
+# kube-prometheus-stack em staging.
+prometheus:
+  prometheusSpec:
+    retention: 3d
+    externalLabels:
+      cluster: togglemaster-staging
+      environment: staging
